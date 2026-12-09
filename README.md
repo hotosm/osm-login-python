@@ -62,6 +62,18 @@ Three functions are provided:
 > to best practice security, such as embedding in a secure httpOnly cookie
 > (do not store in localStorage, sessionStorage, or unsecure cookies).
 
+## PKCE (public clients)
+
+For apps without a client secret (e.g. desktop or mobile), register a
+non-confidential OSM app and pass `pkce=True` with an empty `client_secret` param.
+
+The login will then return a code verifier which much be passed in the callback:
+
+```python
+login = osm_auth.login()  # {"login_url": ..., "code_verifier": ...}
+token = osm_auth.callback(callback_url, code_verifier=login["code_verifier"])
+```
+
 ## Example
 
 In Django:
