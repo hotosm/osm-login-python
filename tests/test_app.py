@@ -1,5 +1,7 @@
 """Test the main module logic."""
 
+from urllib.parse import parse_qs, urlparse
+
 
 def test_serialize_deserialize(auth):
     """Simple check to see if the serialization works as intended."""
@@ -45,3 +47,31 @@ def test_callback(auth, mocker):
     expected_oauth_token = auth._serialize_encode_data("fswfhewuihfewuhew")
 
     assert api_result == {"user_data": expected_user_data, "oauth_token": expected_oauth_token}
+
+
+def test_login_pkce(auth, mocker):
+    """Test login() with pkce adds an S256 challenge and returns the verifier."""
+    auth.pkce = True
+    # Example values from RFC 7636 Appendix B
+    mocker.patch("osm_login_python.core.secrets.token_urlsafe", return_value="dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")
+
+    result = auth.login()
+
+    params = parse_qs(urlparse(result["login_url"]).query)
+    assert result["code_verifier"] == "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+    assert params["code_challenge"] == ["E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"]
+    assert params["code_challenge_method"] == ["S256"]
+
+
+def test_callback_pkce(auth, mocker):
+    """Test callback() sends the code_verifier in the token exchange."""
+    mock_token_response = mocker.Mock(status_code=200)
+    mock_token_response.json.return_value = {"access_token": "fswfhewuihfewuhew"}
+    post = mocker.patch("osm_login_python.core.httpx.post", return_value=mock_token_response)
+    mock_response = mocker.Mock(status_code=200)
+    mock_response.json.return_value = {"user": {"id": 12345, "display_name": "testuser"}}
+    mocker.patch.object(auth.oauth, "get", return_value=mock_response)
+
+    auth.callback("https://example.com/callback?code=test-code", code_verifier="verifier")
+
+    assert post.call_args.kwargs["data"]["code_verifier"] == "verifier"

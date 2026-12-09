@@ -1,8 +1,10 @@
 """Core logic for OSM OAuth."""
 
 import base64
+import hashlib
 import logging
-from typing import Any
+import secrets
+from typing import Any, Optional
 from urllib.parse import parse_qs, urlparse
 
 import httpx
@@ -18,8 +20,11 @@ log = logging.getLogger(__name__)
 class Auth:
     """Main class for OSM login."""
 
-    def __init__(self, osm_url, client_id, client_secret, secret_key, login_redirect_uri, scope):
-        """Set object params and get OAuth2 session."""
+    def __init__(self, osm_url, client_id, client_secret, secret_key, login_redirect_uri, scope, pkce=False):
+        """Set object params and get OAuth2 session.
+
+        Set pkce=True for public clients (no client_secret).
+        """
         # Strip trailing slash so our URL forming works
         if osm_url.endswith("/"):
             osm_url = osm_url.rstrip("/")
@@ -29,6 +34,7 @@ class Auth:
         self.client_secret = client_secret
         self.secret_key = secret_key
         self.login_redirect_uri = login_redirect_uri
+        self.pkce = pkce
         self.oauth = OAuth2Session(
             client_id,
             redirect_uri=login_redirect_uri,
@@ -43,14 +49,23 @@ class Auth:
         Provides a login URL using the session created by osm
         client id and redirect uri supplied.
 
+        With pkce enabled, the returned code_verifier must be kept
+        (e.g. in the user session) and passed to callback().
+
         Returns:
-            dict: {'login_url': 'URL'}
+            dict: {'login_url': 'URL'}, plus {'code_verifier': 'xxx'} if pkce
         """
         authorize_url = f"{self.osm_url}/oauth2/authorize/"
-        login_url, _ = self.oauth.authorization_url(authorize_url)
-        # Return a simple dict; tests patch Login for validation only.
+        if not self.pkce:
+            login_url, _ = self.oauth.authorization_url(authorize_url)
+            login = Login(login_url=login_url)
+            return {"login_url": login.login_url}
+
+        code_verifier = secrets.token_urlsafe(64)
+        code_challenge = base64.urlsafe_b64encode(hashlib.sha256(code_verifier.encode()).digest()).rstrip(b"=").decode()
+        login_url, _ = self.oauth.authorization_url(authorize_url, code_challenge=code_challenge, code_challenge_method="S256")
         login = Login(login_url=login_url)
-        return {"login_url": login.login_url}
+        return {"login_url": login.login_url, "code_verifier": code_verifier}
 
     def _serialize_encode_data(self, data: Any) -> str:
         """Convert data to a serialized base64 encoded string.
@@ -70,7 +85,7 @@ class Auth:
         encoded_data = base64.b64encode(bytes(serialized_data, "utf-8")).decode("utf-8")
         return encoded_data
 
-    def callback(self, callback_url: str) -> dict:
+    def callback(self, callback_url: str, code_verifier: Optional[str] = None) -> dict:
         """Performs token exchange between OSM and the callback website.
 
         The returned data will be individually serialized and encoded, so it can
@@ -91,6 +106,7 @@ class Auth:
         Args:
             callback_url(str): Absolute URL should be passed which
                 is returned from login_redirect_uri.
+            code_verifier(str): The code_verifier from login(), if pkce enabled.
 
         Returns:
             dict: The encoded user details and encoded OSM access token.
@@ -101,15 +117,19 @@ class Auth:
         if not code:
             raise ValueError("Authorization callback missing code")
 
+        data = {
+            "grant_type": "authorization_code",
+            "client_id": self.client_id,
+            "client_secret": self.client_secret,
+            "code": code,
+            "redirect_uri": self.login_redirect_uri,
+        }
+        if code_verifier:
+            data["code_verifier"] = code_verifier
+
         token_resp = httpx.post(
             token_url,
-            data={
-                "grant_type": "authorization_code",
-                "client_id": self.client_id,
-                "client_secret": self.client_secret,
-                "code": code,
-                "redirect_uri": self.login_redirect_uri,
-            },
+            data=data,
             headers={"Accept": "application/json"},
             timeout=20.0,
         )
