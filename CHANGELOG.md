@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.2.0 (2026-12-09)
+
+### Feat
+
+- implement pkce flow for public clients
+
 ## 2.1.4 (2026-03-16)
 
 ### Fix
