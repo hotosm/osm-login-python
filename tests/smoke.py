@@ -1,3 +1,5 @@
+"""Quick smoke test to check nothing is broken."""
+
 import logging
 import os
 
